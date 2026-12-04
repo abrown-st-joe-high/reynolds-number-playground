@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Reynolds Number Flow Lab</title>
+<style>
+:root{--bg:#f2f5fa;--fg:#14202e;--muted:#5a6b80;--panel:#ffffff;--line:#d5dce8;--accent:#0a84c6;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#070b16;--fg:#e6eef9;--muted:#8da0b8;--panel:#0f1626;--line:#1f2a40;--accent:#3ec6f0}}
+:root[data-theme="dark"]{--bg:#070b16;--fg:#e6eef9;--muted:#8da0b8;--panel:#0f1626;--line:#1f2a40;--accent:#3ec6f0}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:16px}
+.wrap{max-width:1000px;margin:0 auto}
+h1{font-size:1.4rem;margin:0 0 4px;letter-spacing:.01em}
+.sub{color:var(--muted);margin:0 0 14px;font-size:.92rem}
+.stage{position:relative;border-radius:14px;overflow:hidden;border:1px solid var(--line);background:#070b16}
+canvas{display:block;width:100%;height:auto;touch-action:none;cursor:crosshair}
+.hud{position:absolute;left:12px;top:10px;color:#e6eef9;text-shadow:0 1px 6px rgba(0,0,0,.7);pointer-events:none}
+.hud b{font-size:1.9rem;font-variant-numeric:tabular-nums}
+.hud span{display:block;font-size:.85rem;opacity:.85}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin-top:12px}
+.formula{font-size:1.05rem;margin-bottom:10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
+.ctl label{display:flex;justify-content:space-between;font-size:.88rem;margin-bottom:4px}
+.ctl label em{font-style:normal;color:var(--accent);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--accent)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+.row small{color:var(--muted);margin-right:4px}
+button{background:transparent;color:var(--fg);border:1px solid var(--line);border-radius:999px;padding:6px 14px;font:inherit;font-size:.85rem;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.on{background:var(--accent);color:#04121c;border-color:var(--accent)}
+.note{color:var(--muted);font-size:.8rem;margin-top:10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Reynolds Number Flow Lab</h1>
+<p class="sub">Flow past a cylinder. Change the parts of Re and watch the wake switch between smooth, wobbling, and chaotic. Drag on the canvas to stir the fluid.</p>
+<div class="stage">
+<canvas id="cv" width="960" height="480"></canvas>
+<div class="hud"><b id="reVal">0</b><span id="regime"></span></div>
+</div>
+<div class="panel">
+<div class="formula">Re = <b>ρ</b> · <b>U</b> · <b>L</b> / <b>μ</b></div>
+<div class="grid" id="ctls"></div>
+<div class="row"><small>Fluid presets</small>
+<button data-p="1.2,0.0000181">Air</button><button data-p="1000,0.001">Water</button><button data-p="900,0.08">Light oil</button><button data-p="1400,10">Honey</button></div>
+<div class="row"><small>View</small>
+<button data-m="0" class="on">Smoke</button><button data-m="1">Speed</button><button data-m="2">Vorticity</button>
+<small style="margin-left:12px">Sim</small><button id="pause">Pause</button><button id="reset">Reset</button></div>
+<div class="note">ρ density, U flow speed, L cylinder diameter, μ dynamic viscosity. The simulation uses a scaled grid so the wake matches the computed Re (clamped to 0.5 to 5000).</div>
+</div>
+</div>
+<script>
+const W=192,H=96,N=W*H;
+const F=()=>new Float32Array(N);
+let u=F(),v=F(),u0=F(),v0=F(),d=F(),d0=F(),p=F(),dv=F(),w=F();
+const solid=new Uint8Array(N);
+
+// parameters (log sliders)
+const P=[
+ {id:'rho',sym:'ρ',name:'Density',unit:'kg/m³',min:1,max:2000,val:1000},
+ {id:'U',sym:'U',name:'Speed',unit:'m/s',min:0.001,max:10,val:0.3},
+ {id:'L',sym:'L',name:'Diameter',unit:'m',min:0.005,max:1,val:0.05},
+ {id:'mu',sym:'μ',name:'Viscosity',unit:'Pa·s',min:0.00001,max:20,val:0.1}
+];
+const fmt=x=>x>=100?x.toFixed(0):x>=1?x.toPrecision(3):x>=0.001?x.toPrecision(2):x.toExponential(1);
+const box=document.getElementById('ctls');
+P.forEach(q=>{
+ const t=Math.round(1000*Math.log(q.val/q.min)/Math.log(q.max/q.min));
+ const el=document.createElement('div');el.className='ctl';
+ el.innerHTML=`<label><span>${q.sym} ${q.name}</span><em></em></label><input type="range" min="0" max="1000" value="${t}">`;
+ box.appendChild(el);q.em=el.querySelector('em');q.in=el.querySelector('input');
+ q.in.oninput=()=>upd();
+});
+function tOf(q){return q.in.value/1000}
+function valOf(q){return q.min*Math.pow(q.max/q.min,tOf(q))}
+function setVal(q,x){q.in.value=Math.round(1000*Math.log(x/q.min)/Math.log(q.max/q.min))}
+
+let Re=100,uIn=.5,D=16,nu=.05,eps=.2;
+const cx=W*0.24,cy=H/2+1;
+function upd(){
+ const g={};P.forEach(q=>{g[q.id]=valOf(q);q.em.textContent=fmt(g[q.id])+' '+q.unit});
+ Re=g.rho*g.U*g.L/g.mu;
+ document.getElementById('reVal').textContent='Re = '+(Re<10?Re.toFixed(2):Re<1000?Re.toFixed(0):Math.round(Re).toLocaleString('en-US'));
+ document.getElementById('regime').textContent=Re<5?'Creeping flow, no separation':Re<47?'Steady twin eddies behind the cylinder':Re<200?'Laminar vortex street':Re<1000?'Unstable wake, transition':'Turbulent wake';
+ const tU=tOf(P[1]),tL=tOf(P[2]);
+ uIn=.25+.4*tU;D=8+20*tL;
+ const rs=Math.min(5000,Math.max(.5,Re));
+ nu=Math.max(1e-4,uIn*D/rs);
+ const lr=Math.log10(rs);
+ eps=.35*Math.min(1,Math.max(0,(lr-1.3)/1.5));
+ for(let j=0;j<H;j++)for(let i=0;i<W;i++){const dx=i-cx,dy=j-cy;solid[i+j*W]=dx*dx+dy*dy<D*D/4?1:0}
+}
+
+function bc(){
+ for(let j=0;j<H;j++){for(let i=0;i<2;i++){const k=i+j*W;u[k]=uIn;v[k]=0}
+  const r=W-1+j*W;u[r]=u[r-1];v[r]=v[r-1]}
+ for(let i=0;i<W;i++){v[i]=0;v[i+(H-1)*W]=0;u[i]=u[i+W];u[i+(H-1)*W]=u[i+(H-2)*W]}
+ for(let k=0;k<N;k++)if(solid[k]){u[k]=0;v[k]=0}
+}
+function confine(){
+ for(let j=1;j<H-1;j++)for(let i=1;i<W-1;i++){const k=i+j*W;w[k]=.5*((v[k+1]-v[k-1])-(u[k+W]-u[k-W]))}
+ for(let j=2;j<H-2;j++)for(let i=2;i<W-2;i++){const k=i+j*W;if(solid[k])continue;
+  const gx=.5*(Math.abs(w[k+1])-Math.abs(w[k-1])),gy=.5*(Math.abs(w[k+W])-Math.abs(w[k-W]));
+  const l=Math.sqrt(gx*gx+gy*gy)+1e-5;u[k]+=eps*(gy/l)*w[k];v[k]-=eps*(gx/l)*w[k]}
+}
+function diffuse(){
+ const a=nu;u0.set(u);v0.set(v);
+ for(let it=0;it<6;it++)for(let j=1;j<H-1;j++)for(let i=1;i<W-1;i++){const k=i+j*W;if(solid[k])continue;
+  u[k]=(u0[k]+a*(u[k-1]+u[k+1]+u[k-W]+u[k+W]))/(1+4*a);
+  v[k]=(v0[k]+a*(v[k-1]+v[k+1]+v[k-W]+v[k+W]))/(1+4*a)}
+}
+function project(){
+ for(let j=1;j<H-1;j++)for(let i=1;i<W-1;i++){const k=i+j*W;dv[k]=.5*(u[k+1]-u[k-1]+v[k+W]-v[k-W])}
+ for(let it=0;it<30;it++){
+  for(let j=1;j<H-1;j++)for(let i=1;i<W-1;i++){const k=i+j*W;if(solid[k])continue;
+   let s=0,c=0;
+   if(!solid[k-1]){s+=p[k-1];c++}if(!solid[k+1]){s+=p[k+1];c++}
+   if(!solid[k-W]){s+=p[k-W];c++}if(!solid[k+W]){s+=p[k+W];c++}
+   p[k]=c?(s-dv[k])/c:0}
+  for(let j=0;j<H;j++){p[j*W]=p[1+j*W];p[W-1+j*W]=0}
+  for(let i=0;i<W;i++){p[i]=p[i+W];p[i+(H-1)*W]=p[i+(H-2)*W]}
+ }
+ for(let j=1;j<H-1;j++)for(let i=1;i<W-1;i++){const k=i+j*W;if(solid[k])continue;
+  const o=p[k],pl=solid[k-1]?o:p[k-1],pr=solid[k+1]?o:p[k+1],pd=solid[k-W]?o:p[k-W],pu=solid[k+W]?o:p[k+W];
+  u[k]-=.5*(pr-pl);v[k]-=.5*(pu-pd)}
+}
+function adv(dst,src,uu,vv){
+ for(let j=0;j<H;j++)for(let i=0;i<W;i++){const k=i+j*W;if(solid[k]){dst[k]=0;continue}
+  let x=i-uu[k],y=j-vv[k];x=x<0?0:x>W-1.001?W-1.001:x;y=y<0?0:y>H-1.001?H-1.001:y;
+  const i0=x|0,j0=y|0,fx=x-i0,fy=y-j0,b=i0+j0*W;
+  dst[k]=(src[b]*(1-fx)+src[b+1]*fx)*(1-fy)+(src[b+W]*(1-fx)+src[b+W+1]*fx)*fy}
+}
+let tick=0;
+function step(){
+ bc();confine();diffuse();bc();project();bc();
+ u0.set(u);v0.set(v);adv(u,u0,u0,v0);adv(v,v0,u0,v0);bc();project();bc();
+ d0.set(d);adv(d,d0,u,v);
+ tick++;
+ for(let j=0;j<H;j++){const s=.5+.5*Math.sin(j*.55);const val=s>.55?1:0;
+  for(let i=0;i<2;i++)d[i+j*W]=val*.9+(d[i+j*W])*.1}
+ for(let k=0;k<N;k++)d[k]*=.9993;
+}
+
+// colors
+function lut(stops){const a=new Uint8Array(256*3);
+ for(let n=0;n<256;n++){const t=n/255;let s=0;while(s<stops.length-2&&t>stops[s+1][0])s++;
+  const[t0,c0]=stops[s],[t1,c1]=stops[s+1];const f=Math.min(1,Math.max(0,(t-t0)/(t1-t0)));
+  for(let c=0;c<3;c++)a[n*3+c]=c0[c]+(c1[c]-c0[c])*f}return a}
+const L0=lut([[0,[5,9,24]],[.3,[8,52,112]],[.65,[40,185,220]],[1,[240,252,255]]]);
+const L1=lut([[0,[5,3,20]],[.3,[90,20,110]],[.6,[225,70,60]],[.85,[250,170,40]],[1,[252,250,170]]]);
+const L2=lut([[0,[255,150,60]],[.5,[8,10,24]],[1,[70,180,255]]]);
+let mode=0;
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const off=document.createElement('canvas');off.width=W;off.height=H;
+const octx=off.getContext('2d'),img=octx.createImageData(W,H);
+function render(){
+ const L=[L0,L1,L2][mode],px=img.data;
+ for(let j=0;j<H;j++)for(let i=0;i<W;i++){const k=i+j*W;let t;
+  if(solid[k]){px[k*4]=28;px[k*4+1]=34;px[k*4+2]=48;px[k*4+3]=255;continue}
+  if(mode===0)t=d[k];
+  else if(mode===1)t=Math.sqrt(u[k]*u[k]+v[k]*v[k])/(uIn*1.6);
+  else{const kk=Math.min(Math.max(i,1),W-2)+Math.min(Math.max(j,1),H-2)*W;t=.5+(((v[kk+1]-v[kk-1])-(u[kk+W]-u[kk-W]))*.5)*1.5/uIn}
+  t=t<0?0:t>1?1:t;const n=(t*255|0)*3;
+  px[k*4]=L[n];px[k*4+1]=L[n+1];px[k*4+2]=L[n+2];px[k*4+3]=255}
+ octx.putImageData(img,0,0);
+ ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
+ ctx.drawImage(off,0,0,cv.width,cv.height);
+ const s=cv.width/W,g=ctx.createRadialGradient(cx*s-D*s*.15,cy*s-D*s*.15,1,cx*s,cy*s,D*s/2);
+ g.addColorStop(0,'#5a6b86');g.addColorStop(1,'#1a2233');
+ ctx.beginPath();ctx.arc(cx*s,cy*s,D*s/2,0,7);ctx.fillStyle=g;ctx.fill();
+ ctx.strokeStyle='rgba(255,255,255,.25)';ctx.lineWidth=1.5;ctx.stroke();
+}
+
+let paused=false;
+function loop(){if(!paused)step();render();requestAnimationFrame(loop)}
+
+// interaction
+let last=null;
+function pos(e){const r=cv.getBoundingClientRect();return[(e.clientX-r.left)/r.width*W,(e.clientY-r.top)/r.height*H]}
+cv.addEventListener('pointerdown',e=>{last=pos(e);cv.setPointerCapture(e.pointerId)});
+cv.addEventListener('pointermove',e=>{if(!last)return;const q=pos(e),dx=q[0]-last[0],dy=q[1]-last[1];last=q;
+ for(let j=-4;j<=4;j++)for(let i=-4;i<=4;i++){const r=i*i+j*j;if(r>16)continue;
+  const x=Math.round(q[0])+i,y=Math.round(q[1])+j;if(x<2||x>=W-1||y<1||y>=H-1)continue;const k=x+y*W;if(solid[k])continue;
+  const f=1-r/16;u[k]+=dx*.5*f;v[k]+=dy*.5*f;d[k]=Math.min(1,d[k]+.5*f)}});
+['pointerup','pointercancel'].forEach(n=>cv.addEventListener(n,()=>last=null));
+
+// buttons
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{mode=+b.dataset.m;document.querySelectorAll('[data-m]').forEach(x=>x.classList.toggle('on',x===b))});
+document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{const[r,m]=b.dataset.p.split(',').map(Number);setVal(P[0],r);setVal(P[3],m);upd()});
+document.getElementById('pause').onclick=e=>{paused=!paused;e.target.textContent=paused?'Play':'Pause'};
+document.getElementById('reset').onclick=()=>{[u,v,d,p].forEach(a=>a.fill(0))};
+
+upd();for(let k=0;k<N;k++){u[k]=uIn}
+loop();
+</script>
+</body>
+</html>
